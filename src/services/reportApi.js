@@ -1,35 +1,4 @@
-import { API_BASE_URL } from './api';
-
-async function request(endpoint, options = {}, token, branchId) {
-  const headers = {
-    'Content-Type': 'application/json',
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    ...(branchId ? { 'X-Branch-Id': branchId } : {}),
-    ...options.headers,
-  };
-
-  const res = await fetch(`${API_BASE_URL}${endpoint}`, {
-    ...options,
-    headers,
-  });
-
-  const text = await res.text();
-  let data;
-  try {
-    data = JSON.parse(text);
-  } catch (err) {
-    if (!res.ok) {
-      throw new Error(`API Error (${res.status}): Server tidak merespons JSON yang valid.`);
-    }
-    throw new Error('Format respons server tidak valid.');
-  }
-
-  if (!res.ok || data.success === false) {
-    throw new Error(data.message || `Permintaan gagal (${res.status})`);
-  }
-
-  return data.data;
-}
+import { apiRequest as request } from './api';
 
 // -------------------------------------------------------------
 // Reports & Financial Analytics

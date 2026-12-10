@@ -3,7 +3,7 @@ import { Sun, Moon, ShieldAlert, X } from 'lucide-react';
 import QRLoginCard from './components/QRLoginCard';
 import BranchSelector from './components/BranchSelector';
 import WorkstationDashboard from './components/WorkstationDashboard';
-import { WS_BASE_URL } from './services/api';
+import { WS_BASE_URL, checkWorkstation } from './services/api';
 
 export default function App() {
   const [step, setStep] = useState('LOGIN'); // 'LOGIN' | 'SELECT_BRANCH' | 'WORKSTATION'
@@ -29,7 +29,7 @@ export default function App() {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
 
-  // Restore session from localStorage on mount
+  // Restore session from localStorage on mount and verify it with backend
   useEffect(() => {
     const savedToken = localStorage.getItem('vipharma_token');
     const savedUser = localStorage.getItem('vipharma_user');
@@ -41,10 +41,33 @@ export default function App() {
         setUser(JSON.parse(savedUser));
         setSelectedBranch(JSON.parse(savedBranch));
         setStep('WORKSTATION');
+
+        checkWorkstation(savedToken).catch(() => {
+          // 401 handler via vipharma:session-expired will handle clean logout
+        });
       } catch (e) {
         localStorage.clear();
       }
     }
+  }, []);
+
+  // Listen for sliding token refreshes and server-side session invalidation (8h idle / status change)
+  useEffect(() => {
+    const onRefreshed = (evt) => {
+      if (evt?.detail?.token) {
+        setWebToken(evt.detail.token);
+      }
+    };
+    const onSessionExpired = (evt) => {
+      handleRemoteLogout(evt?.detail?.message || 'Sesi workstation telah berakhir. Silakan scan QR ulang.');
+    };
+
+    window.addEventListener('vipharma:token-refreshed', onRefreshed);
+    window.addEventListener('vipharma:session-expired', onSessionExpired);
+    return () => {
+      window.removeEventListener('vipharma:token-refreshed', onRefreshed);
+      window.removeEventListener('vipharma:session-expired', onSessionExpired);
+    };
   }, []);
 
   // Called when vi-token scans QR and backend pushes QR_AUTHORIZED
