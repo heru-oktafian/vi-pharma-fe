@@ -46,16 +46,18 @@ export default function ProcurementDashboard({ user, branch, token, theme = 'dar
   };
 
   const handleFastCreateSP = (selectedMeds) => {
-    // Construct pre-filled draft
+    // Construct pre-filled draft factoring both min_stock deficit and 30d sales velocity
     setEditPO({
       items: selectedMeds.map(m => {
-        const deficit = Math.max(1, (m.min_stock || 0) - (m.total_stock || 0));
+        const deficit = Math.max(0, (m.min_stock || 0) - (m.total_stock || 0));
+        const velocityNeed = Math.ceil((m.sold_30d || 0) - (m.total_stock || 0));
+        const recommendedQty = Math.max(1, deficit, velocityNeed);
         return {
           medicine_id: m.medicine_id,
-          unit_id: m.base_unit_name || 'Pcs',
-          qty_ordered: deficit,
+          unit_id: m.base_unit_id || m.base_unit_name || 'Pcs',
+          qty_ordered: recommendedQty,
           estimated_price: 0,
-          notes: 'Rekomendasi ROP Batas Min-Stock',
+          notes: `ROP & Defecta (Terjual 7h: ${m.sold_7d || 0}, 30h: ${m.sold_30d || 0})`,
         };
       })
     });

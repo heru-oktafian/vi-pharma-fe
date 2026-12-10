@@ -18,8 +18,10 @@ export default function AutoReorderView({
     try {
       setLoading(true);
       const res = await getStockSummaries(token, '', branch?.id);
-      // Filter items where total_stock <= min_stock
-      const lowStock = (res || []).filter(m => (m.total_stock || 0) <= (m.min_stock || 0));
+      // Filter items where total_stock <= min_stock OR stock covers less than 7-day sales velocity
+      const lowStock = (res || [])
+        .filter((m) => (m.total_stock || 0) <= (m.min_stock || 0) || ((m.sold_7d || 0) > 0 && (m.total_stock || 0) <= (m.sold_7d || 0)))
+        .sort((a, b) => (b.sold_30d || 0) - (a.sold_30d || 0));
       setItems(lowStock);
       // Pre-select all low stock items by default
       setSelectedIds(lowStock.map(m => m.medicine_id));
@@ -124,21 +126,22 @@ export default function AutoReorderView({
                 <th className="py-2.5 px-3 text-right">Stok Rak</th>
                 <th className="py-2.5 px-3 text-right font-bold">Stok Total</th>
                 <th className="py-2.5 px-3 text-center">Min. Stock</th>
-                <th className="py-2.5 px-3 text-right text-rose-400 font-extrabold">Defisit (Kekurangan)</th>
+                <th className="py-2.5 px-3 text-center text-cyan-400">Terjual (7h / 30h)</th>
+                <th className="py-2.5 px-3 text-right text-rose-400 font-extrabold">Defisit / Saran Order</th>
                 <th className="py-2.5 px-3 text-center">Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/50 dark:divide-token-border">
               {loading && items.length === 0 ? (
                 <tr>
-                  <td colSpan="9" className="py-12 text-center text-slate-400">
+                  <td colSpan="10" className="py-12 text-center text-slate-400">
                     <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-purple-400" />
                     <span>Menganalisis stok minimum obat...</span>
                   </td>
                 </tr>
               ) : items.length === 0 ? (
                 <tr>
-                  <td colSpan="9" className="py-12 text-center text-slate-400">
+                  <td colSpan="10" className="py-12 text-center text-slate-400">
                     <Package className="w-8 h-8 mx-auto mb-2 opacity-40 text-token-emerald" />
                     <span className="font-bold text-token-emerald block">Seluruh Stok Obat Masih Aman!</span>
                     <span className="text-xs text-slate-500 mt-1">Tidak ada obat yang berada di bawah ambang batas minimum.</span>
@@ -148,6 +151,9 @@ export default function AutoReorderView({
                 items.map((m) => {
                   const isChecked = selectedIds.includes(m.medicine_id);
                   const deficit = Math.max(0, (m.min_stock || 0) - (m.total_stock || 0));
+                  const sold7 = Number(m.sold_7d || 0);
+                  const sold30 = Number(m.sold_30d || 0);
+                  const suggestedOrder = Math.max(deficit, Math.ceil(sold30 - (m.total_stock || 0)), 0);
 
                   return (
                     <tr
@@ -192,8 +198,18 @@ export default function AutoReorderView({
                       <td className="py-2.5 px-3 text-center font-mono">
                         {m.min_stock || 0}
                       </td>
+                      <td className="py-2.5 px-3 text-center font-mono text-[11px]">
+                        <span className="text-cyan-400 font-bold">{sold7}</span>
+                        <span className="text-slate-500"> / </span>
+                        <span className="text-emerald-400 font-bold">{sold30}</span>
+                      </td>
                       <td className="py-2.5 px-3 text-right font-mono font-extrabold text-rose-400">
-                        -{deficit} {m.base_unit_name}
+                        +{suggestedOrder} {m.base_unit_name}
+                        {deficit > 0 && suggestedOrder > deficit && (
+                          <span className="block text-[9px] text-slate-400 font-normal">
+                            Defisit min: -{deficit}
+                          </span>
+                        )}
                       </td>
                       <td className="py-2.5 px-3 text-center">
                         {m.total_stock <= 0 ? (

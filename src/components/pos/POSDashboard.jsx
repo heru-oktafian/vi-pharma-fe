@@ -1,11 +1,12 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   ShoppingCart, Search, Barcode, Plus, Minus, Trash2, ArrowLeft,
   CreditCard, AlertCircle, RefreshCw, History,
-  Sparkles, Package, Zap, RotateCcw, Pill
+  Sparkles, Package, Zap, RotateCcw, Pill, Flame, TrendingUp, X
 } from 'lucide-react';
 import { getStockSummaries } from '../../services/inventoryApi';
 import { createSaleTransaction, getTodaySummary } from '../../services/posApi';
+import { QUICK_SYMPTOM_CHIPS, evaluateMedicineMatch } from '../../utils/clinicalSearch';
 import PaymentModal from './PaymentModal';
 import ReceiptPrintModal from './ReceiptPrintModal';
 import SalesHistoryModal from './SalesHistoryModal';
@@ -21,6 +22,7 @@ export default function POSDashboard({ user, branch, token, theme = 'dark', onBa
   const [stockCatalog, setStockCatalog] = useState([]);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [catalogSearch, setCatalogSearch] = useState('');
+  const [salesWindow, setSalesWindow] = useState('30d'); // '7d' | '30d'
 
   // Scanner Barcode Input State
   const [barcodeInput, setBarcodeInput] = useState('');
@@ -270,19 +272,42 @@ export default function POSDashboard({ user, branch, token, theme = 'dark', onBa
     }
   };
 
-  // Filter Catalog
-  const filteredCatalog = stockCatalog.filter(m => {
-    if (catalogSearch) {
-      const q = catalogSearch.toLowerCase();
-      const match = (m.name && m.name.toLowerCase().includes(q)) ||
-                    (m.item_code && m.item_code.toLowerCase().includes(q)) ||
-                    (m.barcode && m.barcode.toLowerCase().includes(q)) ||
-                    (m.generic_name && m.generic_name.toLowerCase().includes(q)) ||
-                    (m.indication && m.indication.toLowerCase().includes(q));
-      if (!match) return false;
+  // Filter & Suggest Catalog (supports drug name, active ingredient, code, AND symptom/complaint matching)
+  const filteredCatalog = useMemo(() => {
+    const query = catalogSearch.trim();
+    const mapped = stockCatalog
+      .map((m) => {
+        const matchInfo = evaluateMedicineMatch(m, query);
+        return { med: m, matchInfo };
+      })
+      .filter((entry) => entry.matchInfo.matched);
+
+    if (query) {
+      // Rank by match relevance first, then best-selling velocity in selected period
+      mapped.sort((a, b) => {
+        if (b.matchInfo.score !== a.matchInfo.score) {
+          return b.matchInfo.score - a.matchInfo.score;
+        }
+        const soldA = salesWindow === '7d' ? Number(a.med.sold_7d || 0) : Number(a.med.sold_30d || 0);
+        const soldB = salesWindow === '7d' ? Number(b.med.sold_7d || 0) : Number(b.med.sold_30d || 0);
+        return soldB - soldA;
+      });
     }
-    return true;
-  });
+    return mapped;
+  }, [stockCatalog, catalogSearch, salesWindow]);
+
+  const topSuggestions = useMemo(() => {
+    if (!catalogSearch.trim()) return [];
+    return filteredCatalog
+      .filter((entry) => Number(entry.med.total_shelf || 0) > 0)
+      .slice()
+      .sort((a, b) => {
+        const soldA = salesWindow === '7d' ? Number(a.med.sold_7d || 0) : Number(a.med.sold_30d || 0);
+        const soldB = salesWindow === '7d' ? Number(b.med.sold_7d || 0) : Number(b.med.sold_30d || 0);
+        return soldB - soldA;
+      })
+      .slice(0, 3);
+  }, [filteredCatalog, catalogSearch, salesWindow]);
 
   return (
     <div className={`h-full flex flex-col overflow-hidden animate-fadeIn ${
@@ -445,26 +470,123 @@ export default function POSDashboard({ user, branch, token, theme = 'dark', onBa
             )}
           </div>
 
-          {/* Search & Filters */}
-          <div className={`p-2.5 px-3 border-b flex items-center justify-between gap-2 shrink-0 text-xs ${
+          {/* Search & Symptom Suggestion Filters */}
+          <div className={`p-2.5 px-3 border-b flex flex-col gap-2 shrink-0 text-xs ${
             isLight ? 'bg-white border-slate-200' : 'bg-token-card border-token-border'
           }`}>
-            <div className="relative flex-1 max-w-sm">
-              <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-slate-400" />
-              <input
-                type="text"
-                value={catalogSearch}
-                onChange={(e) => setCatalogSearch(e.target.value)}
-                placeholder="Filter obat..."
-                className={`w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border ${
-                  isLight ? 'bg-slate-50 border-slate-200' : 'bg-token-inner border-token-border text-white'
-                }`}
-              />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="relative flex-1 min-w-[220px]">
+                <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-slate-400" />
+                <input
+                  type="text"
+                  value={catalogSearch}
+                  onChange={(e) => setCatalogSearch(e.target.value)}
+                  placeholder="Cari obat, zat aktif, atau keluhan (cth: kepala, demam, maag)..."
+                  className={`w-full pl-8 pr-7 py-1.5 text-xs rounded-lg border ${
+                    isLight ? 'bg-slate-50 border-slate-200 text-slate-900' : 'bg-token-inner border-token-border text-white'
+                  }`}
+                />
+                {catalogSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setCatalogSearch('')}
+                    className="absolute right-2 top-2 text-slate-400 hover:text-white"
+                    title="Hapus filter"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                {/* Toggle Counter Terjual: 7 Hari vs 30 Hari */}
+                <div className={`flex items-center rounded-lg border p-0.5 ${
+                  isLight ? 'bg-slate-100 border-slate-200' : 'bg-token-inner border-token-border'
+                }`} title="Periode counter terjual per obat (untuk edukasi pasien & acuan defecta)">
+                  {[
+                    { id: '7d', label: 'Terjual 7 Hr' },
+                    { id: '30d', label: 'Terjual 1 Bln' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setSalesWindow(opt.id)}
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold transition ${
+                        salesWindow === opt.id
+                          ? 'bg-token-emerald text-slate-950 shadow-xs'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="text-[11px] text-slate-400 whitespace-nowrap">
+                  <strong>{filteredCatalog.length}</strong> item
+                </div>
+              </div>
             </div>
 
-            <div className="text-[11px] text-slate-400">
-              Menampilkan <strong>{filteredCatalog.length}</strong> item siap jual
+            {/* Quick Symptom / Complaint Suggestion Chips */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+              <span className="text-[10px] font-bold text-amber-400 shrink-0 flex items-center gap-1">
+                <Sparkles className="w-3 h-3" />
+                Saran Keluhan:
+              </span>
+              {QUICK_SYMPTOM_CHIPS.map((chip) => {
+                const isActive = catalogSearch.trim().toLowerCase() === chip.query;
+                return (
+                  <button
+                    key={chip.query}
+                    type="button"
+                    onClick={() => setCatalogSearch(isActive ? '' : chip.query)}
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border shrink-0 transition ${
+                      isActive
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
+                        : isLight
+                          ? 'bg-slate-50 hover:bg-amber-50 text-slate-600 border-slate-200'
+                          : 'bg-token-inner/70 hover:bg-slate-700 text-slate-300 border-token-border'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                );
+              })}
             </div>
+
+            {/* Smart Suggestion Strip when filtering by complaint/text */}
+            {catalogSearch.trim() && topSuggestions.length > 0 && (
+              <div className={`px-2.5 py-1.5 rounded-lg border flex flex-wrap items-center gap-2 text-[11px] ${
+                isLight ? 'bg-amber-50 border-amber-200 text-amber-900' : 'bg-amber-500/10 border-amber-500/25 text-amber-200'
+              }`}>
+                <span className="font-bold flex items-center gap-1 text-amber-400 shrink-0">
+                  <Flame className="w-3.5 h-3.5" />
+                  Rekomendasi Paling Banyak Cocok ({salesWindow === '7d' ? '7 Hari' : '30 Hari'}):
+                </span>
+                {topSuggestions.map(({ med }) => {
+                  const soldCount = salesWindow === '7d' ? Number(med.sold_7d || 0) : Number(med.sold_30d || 0);
+                  return (
+                    <button
+                      key={`suggest-${med.medicine_id}`}
+                      type="button"
+                      onClick={() => handleAddToCart(med)}
+                      className={`px-2 py-0.5 rounded-md border text-[10px] font-bold flex items-center gap-1 transition ${
+                        isLight
+                          ? 'bg-white hover:bg-emerald-50 border-amber-300 text-slate-800'
+                          : 'bg-slate-900/80 hover:border-token-emerald border-amber-500/30 text-white'
+                      }`}
+                      title={`Klik untuk langsung tambahkan ${med.name} ke keranjang`}
+                    >
+                      <span>{med.name}</span>
+                      <span className="text-token-emerald font-mono">
+                        ({soldCount} {med.base_unit_name || 'Pcs'})
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Product Cards Grid */}
@@ -477,13 +599,21 @@ export default function POSDashboard({ user, branch, token, theme = 'dark', onBa
             ) : filteredCatalog.length === 0 ? (
               <div className="col-span-full py-16 text-center text-slate-400">
                 <Package className="w-8 h-8 mx-auto mb-2 opacity-30 text-slate-400" />
-                <p className="text-xs">Tidak ada obat ditemukan.</p>
+                <p className="text-xs">Tidak ada obat yang cocok dengan "{catalogSearch}".</p>
+                <p className="text-[11px] text-slate-500 mt-1">Coba kata keluhan lain seperti demam, batuk, kepala, atau maag.</p>
               </div>
             ) : (
-              filteredCatalog.map(med => {
+              filteredCatalog.map(({ med, matchInfo }) => {
                 const shelfQty = Number(med.total_shelf || 0);
+                const totalStock = Number(med.total_stock || 0);
+                const minStock = Number(med.min_stock || 0);
                 const isOutOfStock = shelfQty <= 0;
                 const price = getMedicinePrice(med, priceTier);
+                const sold7d = Number(med.sold_7d || 0);
+                const sold30d = Number(med.sold_30d || 0);
+                const trxCount = salesWindow === '7d' ? Number(med.transactions_7d || 0) : Number(med.transactions_30d || 0);
+                const primarySold = salesWindow === '7d' ? sold7d : sold30d;
+                const needsDefecta = totalStock <= minStock || (sold7d > 0 && totalStock <= sold7d);
 
                 return (
                   <button
@@ -493,7 +623,7 @@ export default function POSDashboard({ user, branch, token, theme = 'dark', onBa
                     onClick={() => handleAddToCart(med)}
                     className={`p-2.5 rounded-xl border text-left flex flex-col justify-between transition-all select-none relative group ${
                       isOutOfStock
-                        ? 'opacity-40 bg-slate-800/30 border-slate-700/50 cursor-not-allowed'
+                        ? 'opacity-45 bg-slate-800/30 border-slate-700/50 cursor-not-allowed'
                         : isLight
                           ? 'bg-white hover:border-token-emerald hover:shadow-md border-slate-200'
                           : 'bg-token-card hover:border-token-emerald/80 hover:bg-slate-800/70 border-token-border'
@@ -512,12 +642,62 @@ export default function POSDashboard({ user, branch, token, theme = 'dark', onBa
                       <div className="text-xs font-bold text-slate-900 dark:text-white line-clamp-2 leading-tight">
                         {med.name}
                       </div>
+                      {med.generic_name && (
+                        <div className="text-[10px] text-slate-400 truncate mt-0.5">
+                          {med.generic_name}
+                        </div>
+                      )}
                       {med.indication && (
                         <div className="mt-1 text-[10px] text-amber-500/90 dark:text-amber-400/90 line-clamp-1 flex items-center gap-1 font-medium" title={`Indikasi: ${med.indication}`}>
                           <Sparkles className="w-2.5 h-2.5 shrink-0" />
                           <span className="truncate">{med.indication}</span>
                         </div>
                       )}
+                      {catalogSearch.trim() && matchInfo.reason && (
+                        <div className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[9px] font-semibold max-w-full truncate">
+                          {matchInfo.reason}
+                        </div>
+                      )}
+
+                      {/* Sales Counter (7d & 30d) + Patient Trust & Defecta Indicator */}
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                        <span
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                            primarySold > 0
+                              ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                              : isLight
+                                ? 'bg-slate-100 text-slate-500 border-slate-200'
+                                : 'bg-slate-800/80 text-slate-400 border-slate-700'
+                          }`}
+                          title={`Terjual 7 hari: ${sold7d}, 30 hari: ${sold30d} (${trxCount} transaksi pasien)`}
+                        >
+                          <TrendingUp className="w-2.5 h-2.5 shrink-0" />
+                          <span>
+                            {salesWindow === '7d' ? `7h: ${sold7d}` : `30h: ${sold30d}`}
+                            {trxCount > 0 ? ` (${trxCount} psn)` : ''}
+                          </span>
+                        </span>
+
+                        {salesWindow === '30d' && sold7d > 0 && (
+                          <span className="px-1 py-0.5 rounded text-[9px] font-mono bg-slate-700/60 text-slate-300">
+                            7h: {sold7d}
+                          </span>
+                        )}
+                        {salesWindow === '7d' && sold30d > 0 && (
+                          <span className="px-1 py-0.5 rounded text-[9px] font-mono bg-slate-700/60 text-slate-300">
+                            30h: {sold30d}
+                          </span>
+                        )}
+
+                        {needsDefecta && (
+                          <span
+                            className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-500/15 text-rose-400 border border-rose-500/30"
+                            title={`Stok total (${totalStock}) menipis atau di bawah kebutuhan mingguan (${sold7d}). Acuan masuk daftar defecta.`}
+                          >
+                            Defecta
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <div className="mt-2 pt-2 border-t border-token-border/40 flex items-baseline justify-between">
